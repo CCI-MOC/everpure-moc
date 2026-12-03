@@ -100,3 +100,12 @@ realms:
     dns_domain: massopen.cloud
     dns_nameservers:
       - 10.9.17.1
+  - name: se-core
+    interface_address: 10.9.18.10
+    s3_endpoint: s3.core.se.massopen.cloud
+    subnet_prefix: 10.9.18.0/24
+    subnet_vlan: 2324
+    subnet_gateway: 10.9.18.1
+    dns_domain: massopen.cloud
+    dns_nameservers:
+      - 10.9.18.1
