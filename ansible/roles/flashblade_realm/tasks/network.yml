@@ -1,0 +1,136 @@
+---
+# One data network for one of the realm's servers: the subnet, a VIP on the
+# server, and the VIP's certificate and TLS policy. main.yml runs this for the
+# NFS server, and for the S3 server if the realm has an s3_network. The server
+# must already exist.
+#
+# net is the realm itself for NFS, or its s3_network block for S3. The other
+# names are passed in by main.yml (net_subnet is global, the rest are in the
+# realm).
+
+- name: Create subnet {{ net_subnet }}
+  everpure.flashblade.purefb_subnet:
+    name: "{{ net_subnet }}"
+    prefix: "{{ net.subnet_prefix }}"
+    vlan: "{{ net.subnet_vlan }}"
+    gateway: "{{ net.subnet_gateway }}"
+    mtu: "{{ fb_subnet_mtu }}"
+    lag: "{{ fb_subnet_lag }}"
+    state: present
+
+- name: Make the subnet accessible to the realm {{ net_subnet }}
+  ansible.builtin.uri:
+    url: "https://{{ fb_url }}/api/2.22/resource-accesses/batch"
+    method: POST
+    headers:
+      x-auth-token: "{{ login_response.x_auth_token }}"
+    body_format: json
+    body:
+      - resource:
+          name: "{{ net_subnet }}"
+          resource_type: "subnets"
+        scope:
+          name: "{{ realm.name }}"
+          resource_type: "realms"
+    validate_certs: "{{ fb_validate_certs | bool }}"
+    status_code: [200, 400]
+    return_content: true
+  register: subnet_access_response
+  vars:
+    response: "{{ subnet_access_response.content | default('') }}"
+  failed_when: >
+    subnet_access_response.status != 200 and
+    'already accessible' not in response and
+    'already exists' not in response
+
+- name: Show subnet access response
+  ansible.builtin.debug:
+    msg: "Status: {{ subnet_access_response.status }} - {{ subnet_access_response.content }}"
+    verbosity: 1
+
+- name: Create virtual network interface {{ net_interface }}
+  ansible.builtin.uri:
+    url: "https://{{ fb_url }}/api/2.22/network-interfaces?names={{ realm.name }}::{{ net_interface }}"
+    method: POST
+    headers:
+      x-auth-token: "{{ login_response.x_auth_token }}"
+    body_format: json
+    body:
+      address: "{{ net.interface_address }}"
+      services:
+        - data
+      type: vip
+      attached_servers:
+        - name: "{{ realm.name }}::{{ net_server }}"
+    validate_certs: "{{ fb_validate_certs | bool }}"
+    status_code: [200, 400]
+    return_content: true
+  register: vip_response
+  vars:
+    response: "{{ vip_response.content | default('') }}"
+  failed_when: >
+    vip_response.status != 200 and
+    'already exists' not in response
+
+- name: Show VIP creation response
+  ansible.builtin.debug:
+    msg: "Status: {{ vip_response.status }} - {{ vip_response.content }}"
+    verbosity: 1
+
+# Clients reach the server by the VIP, so that IP must be in the Subject
+# Alternative Names or the certificate fails verification. Extra names (for
+# example a DNS record pointing at the VIP) can be added with
+# cert_subject_alternative_names.
+- name: Build the desired certificate subject alternative names
+  ansible.builtin.set_fact:
+    _cert_sans: "{{ ([net.interface_address] + (net.cert_subject_alternative_names | default([]))) | unique | sort }}"
+
+# purefb_certs always reports "changed" and always generates a new private key
+# for a certificate that already exists, so calling it unconditionally rotates
+# the key on every run. Only call it when there is no certificate yet, or when
+# a rotation is asked for explicitly.
+- name: Look up the existing certificate {{ net_cert }}
+  ansible.builtin.uri:
+    url: "https://{{ fb_url }}/api/2.22/certificates?names={{ realm.name }}::{{ net_cert }}"
+    method: GET
+    headers:
+      x-auth-token: "{{ login_response.x_auth_token }}"
+    validate_certs: "{{ fb_validate_certs | bool }}"
+    status_code: [200, 400]
+    return_content: true
+  register: cert_lookup
+
+# .get() rather than ['items'], which Jinja resolves to the dict method when
+# the key is absent, as it is in the 400 response for a missing certificate.
+- name: Note whether the certificate already exists
+  ansible.builtin.set_fact:
+    _cert_exists: "{{ (((cert_lookup.json | default({}, true)).get('items')) or []) | length > 0 }}"
+
+- name: Show certificate generation decision
+  ansible.builtin.debug:
+    msg: >-
+      {{ realm.name }}::{{ net_cert }} -
+      exists {{ _cert_exists }},
+      generate {{ (not (_cert_exists | bool)) or (net_force_cert_regenerate | bool) }}
+
+- name: Generate self-signed certificate {{ net_cert }}
+  everpure.flashblade.purefb_certs:
+    name: "{{ realm.name }}::{{ net_cert }}"
+    common_name: "{{ net.interface_address }}"
+    subject_alternative_names: "{{ _cert_sans }}"
+    generate: true
+    state: present
+  when: (not (_cert_exists | bool)) or (net_force_cert_regenerate | bool)
+
+- name: Create TLS policy {{ net_tls_policy }}
+  everpure.flashblade.purefb_tls_policy:
+    name: "{{ realm.name }}::{{ net_tls_policy }}"
+    appliance_certificate: "{{ realm.name }}::{{ net_cert }}"
+    state: present
+
+- name: Bind the interface to TLS policy {{ net_tls_policy }}
+  everpure.flashblade.purefb_tls_policy:
+    name: "{{ realm.name }}::{{ net_tls_policy }}"
+    network_interfaces:
+      - "{{ realm.name }}::{{ net_interface }}"
+    state: present
