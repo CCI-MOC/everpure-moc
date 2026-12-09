@@ -80,6 +80,48 @@ $ ansible-playbook -i inventory.yaml flashblade-realm.yaml -e fb_force_cert_rege
 
 Regeneration creates a new private key, so any client that trusts the old certificate — the `tlshd` deployment described in `portworx-setup.md`, for instance — needs the new one imported.
 
+## Dedicated S3 network (optional)
+
+By default a realm has one server and one interface on the realm's subnet, serving both NFS and S3. The NFS export policy allows that whole subnet with `no-squash`. So anything with an address on it, including the object-storage-proxy pods, can mount every file system in the realm as root with a user-space NFS client. No privileges are needed.
+
+To keep S3 clients away from NFS, add an `s3_network` block to the realm. This gives the realm a second server, `<realm>::s3-server`, with its own interface on a separate subnet and VLAN, and exports the object store account through that server. The S3 server has no file system exports, and the NFS export rules don't allow the S3 subnet, so clients on the S3 network can't use NFS.
+
+```yaml
+realms:
+  - name: jetty
+    interface_address: 10.9.6.10
+    subnet_prefix: 10.9.6.0/24
+    subnet_vlan: 2316
+    subnet_gateway: 10.9.6.1
+    # ...
+    s3_network:
+      interface_address: 10.9.106.10
+      subnet_prefix: 10.9.106.0/24
+      subnet_vlan: 2416
+      subnet_gateway: 10.9.106.1
+```
+
+All four fields are required. `ansible/tests/test_realms.py` checks that the S3 subnet, VLAN and interface address don't clash with the realm's NFS network or any other realm's.
+
+The role creates the `<realm>-s3-subnet` subnet, the S3 server (using the realm DNS), the `<realm>::s3-interface` VIP, and a separate certificate and TLS policy (`<realm>::s3-cert` and `<realm>::s3-tls-policy`). The NFS certificate is not touched. To rotate the S3 certificate, run with `-e fb_force_s3_cert_regenerate=true`.
+
+On the cluster, the object-storage-proxy attaches to the S3 VLAN instead of the NFS VLAN, and uses the S3 interface address as its backend. The nodes need the S3 VLAN on a bridge, but no address on it.
+
+### Adding an S3 network to an existing realm
+
+An existing realm's S3 account is already exported via the NFS server. The role leaves that export in place until you remove it with `fb_s3_keep_nfs_export=false`, so S3 keeps working while clients move:
+
+1. Add the `s3_network` block, and set up the S3 VLAN on the switches and the nodes' bridge.
+2. Run the playbook. This creates the S3 server alongside the NFS server.
+3. Move the object-storage-proxy to the S3 network and interface address, and check that S3 works.
+4. Remove the export via the NFS server:
+
+   ```console
+   $ ansible-playbook -i inventory.yaml flashblade-realm.yaml -e fb_s3_keep_nfs_export=false
+   ```
+
+Until step 4, S3 is still reachable from the NFS network.
+
 ## Removing a realm
 
 `flashblade-realm.yaml` only creates realms. Removing a realm from `realms.yaml` leaves it on the FlashBlade, so remove it with `flashblade-realm-remove.yaml`, naming the realms explicitly:
@@ -88,7 +130,7 @@ Regeneration creates a new private key, so any client that trusts the old certif
 $ ansible-playbook -i inventory.yaml flashblade-realm-remove.yaml -e remove_realms=jetty
 ```
 
-A realm cannot be destroyed while anything is left in it, so the playbook works back through everything `flashblade_realm` created, in reverse order: the service account and its management policy, the S3 users, keys, account and export, the TLS policy and certificate, the NFS export policies, the server, interface and DNS, then the realm itself, its `<realm>-subnet`, and the `cluster/<realm>/portworx` and `cluster/<realm>/pure-cosi` secrets in AWS Secrets Manager. Before it removes anything it asks you to type the realm name.
+A realm cannot be destroyed while anything is left in it, so the playbook removes everything `flashblade_realm` created: the service account and its management policy, the S3 users, keys, exports and account, the realm's TLS policies, certificates and NFS export policies, its servers, interfaces and DNS, then the realm itself, its subnets (`<realm>-subnet`, and `<realm>-s3-subnet` if it has a dedicated S3 network), and the `cluster/<realm>/portworx` and `cluster/<realm>/pure-cosi` secrets in AWS Secrets Manager. Before it removes anything it asks you to type the realm name.
 
 It refuses to run on a realm that is still in `realms.yaml`, and it stops if the realm still holds file systems, snapshots or buckets, including destroyed ones waiting to be eradicated. Most realms hold at least the dummy file system from the export policy workaround above. To destroy and **eradicate** that data as well, add `-e delete_data=true`.
 
