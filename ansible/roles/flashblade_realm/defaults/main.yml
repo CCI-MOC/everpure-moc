@@ -13,6 +13,16 @@ fb_cert_name: "realm-cert"
 # Set true to rotate realm certificates even when they already match.
 fb_force_cert_regenerate: false
 fb_tls_policy_name: "tls-policy"
+# Used only by realms with an s3_network block.
+fb_s3_server_name: "s3-server"
+fb_s3_interface_name: "s3-interface"
+fb_s3_cert_name: "s3-cert"
+fb_s3_tls_policy_name: "s3-tls-policy"
+# Set true to rotate the S3 certificate. The NFS certificate is not touched.
+fb_force_s3_cert_regenerate: false
+# When a realm gains an s3_network, its S3 account stays exported via the NFS
+# server too. Set false to remove that export once S3 clients have moved over.
+fb_s3_keep_nfs_export: true
 fb_validate_certs: true
 fb_subnet_mtu: 9000
 fb_subnet_lag: "uplink"
