@@ -114,7 +114,8 @@
       its servers, interfaces, DNS, policies, certificates, S3 account and users,
       its subnets ({{ _networks | map(attribute='subnet') | join(', ') }}), the
       {{ realm_name }}-{{ fb_admin_user }} service account, and the
-      cluster/{{ realm_name }}/portworx and pure-cosi secrets in AWS Secrets Manager.
+      cluster/{{ realm_name }}/portworx, pure-cosi, nfs-tls-ca and s3-tls-ca secrets
+      in AWS Secrets Manager.
       {% if (_file_systems + _snapshots + _buckets) | length > 0 %}
 
       It also DESTROYS AND ERADICATES this data, which cannot be undone:
@@ -635,4 +636,6 @@
   loop:
     - portworx
     - pure-cosi
+    - nfs-tls-ca
+    - s3-tls-ca
   when: delete_aws_secrets | bool

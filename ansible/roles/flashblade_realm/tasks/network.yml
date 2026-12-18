@@ -77,18 +77,9 @@
     msg: "Status: {{ vip_response.status }} - {{ vip_response.content }}"
     verbosity: 1
 
-# Clients reach the server by the VIP, so that IP must be in the Subject
-# Alternative Names or the certificate fails verification. Extra names (for
-# example a DNS record pointing at the VIP) can be added with
-# cert_subject_alternative_names.
-- name: Build the desired certificate subject alternative names
-  ansible.builtin.set_fact:
-    _cert_sans: "{{ ([net.interface_address] + (net.cert_subject_alternative_names | default([]))) | unique | sort }}"
-
-# purefb_certs always reports "changed" and always generates a new private key
-# for a certificate that already exists, so calling it unconditionally rotates
-# the key on every run. Only call it when there is no certificate yet, or when
-# a rotation is asked for explicitly.
+# Generating makes a new key, and clients that trust the old certificate fail
+# until they are given the new one. So a certificate is only made when there
+# is none yet, or when a rotation is asked for explicitly.
 - name: Look up the existing certificate {{ net_cert }}
   ansible.builtin.uri:
     url: "https://{{ fb_url }}/api/2.22/certificates?names={{ realm.name }}::{{ net_cert }}"
@@ -102,31 +93,81 @@
 
 # .get() rather than ['items'], which Jinja resolves to the dict method when
 # the key is absent, as it is in the 400 response for a missing certificate.
-- name: Note whether the certificate already exists
+- name: Note whether to generate the certificate
   ansible.builtin.set_fact:
-    _cert_exists: "{{ (((cert_lookup.json | default({}, true)).get('items')) or []) | length > 0 }}"
+    _cert_generate: "{{ (((cert_lookup.json | default({}, true)).get('items')) or []) | length == 0 or (net_force_cert_regenerate | bool) }}"
 
 - name: Show certificate generation decision
   ansible.builtin.debug:
-    msg: >-
-      {{ realm.name }}::{{ net_cert }} -
-      exists {{ _cert_exists }},
-      generate {{ (not (_cert_exists | bool)) or (net_force_cert_regenerate | bool) }}
+    msg: "{{ realm.name }}::{{ net_cert }} - generate {{ _cert_generate }}"
 
-- name: Generate self-signed certificate {{ net_cert }}
-  everpure.flashblade.purefb_certs:
-    name: "{{ realm.name }}::{{ net_cert }}"
-    common_name: "{{ net.interface_address }}"
-    subject_alternative_names: "{{ _cert_sans }}"
-    generate: true
+# Clients reach the server by the VIP, so it is always in the certificate.
+# cert_subject_alternative_names adds DNS names, for example a record pointing
+# at the VIP.
+- name: Generate CA certificate {{ net_cert }}
+  ansible.builtin.include_tasks: ca_cert.yml
+  vars:
+    ca_cert_name: "{{ realm.name }}::{{ net_cert }}"
+    ca_cert_ip: "{{ net.interface_address }}"
+    ca_cert_dns_names: "{{ net.cert_subject_alternative_names | default([]) }}"
+  when: _cert_generate | bool
+
+# The certificate is the trust anchor for the cluster: the nfs-tls chart reads
+# nfs-tls-ca for tlshd, and s3-tls-ca holds what object-storage-proxy needs as
+# backend.cacert (set by hand). Only written when a certificate was just made,
+# like the API token secrets; flashblade-realm-ca-cert.yaml writes them again
+# from the FlashBlade if this step failed.
+- name: Store the certificate in AWS Secrets Manager
+  community.aws.secretsmanager_secret:
+    name: "cluster/{{ realm.name }}/{{ item }}"
+    description: "{{ realm.name }} FlashBlade {{ net_interface }} certificate (self-signed CA)"
+    secret_type: string
+    secret: "{{ _ca_cert_pem }}\n"
+    region: "{{ aws_region }}"
+    profile: "{{ aws_profile }}"
+    overwrite: true
     state: present
-  when: (not (_cert_exists | bool)) or (net_force_cert_regenerate | bool)
+  loop: "{{ net_ca_secrets }}"
+  when: _cert_generate | bool
+
+# The certificate is only set when the policy is created. purefb_tls_policy
+# would otherwise point an existing policy back at net_cert, undoing a
+# certificate that was put on the policy by hand (se-core and se-prod-hub
+# serve imported CA certificates under other names).
+- name: Look up the existing TLS policy {{ net_tls_policy }}
+  ansible.builtin.uri:
+    url: "https://{{ fb_url }}/api/2.22/tls-policies?names={{ realm.name }}::{{ net_tls_policy }}"
+    method: GET
+    headers:
+      x-auth-token: "{{ login_response.x_auth_token }}"
+    validate_certs: "{{ fb_validate_certs | bool }}"
+    status_code: [200, 400]
+    return_content: true
+  register: tls_policy_lookup
+  failed_when: >
+    tls_policy_lookup.status != 200 and
+    'does not exist' not in (tls_policy_lookup.content | default(''))
+
+- name: Note the TLS policy's certificate
+  ansible.builtin.set_fact:
+    _tls_policy_cert: "{{ ((((tls_policy_lookup.json | default({}, true)).get('items')) or [{}])[0].get('appliance_certificate') or {}).get('name', '') }}"
+    _tls_policy_exists: "{{ (((tls_policy_lookup.json | default({}, true)).get('items')) or []) | length > 0 }}"
 
 - name: Create TLS policy {{ net_tls_policy }}
   everpure.flashblade.purefb_tls_policy:
     name: "{{ realm.name }}::{{ net_tls_policy }}"
     appliance_certificate: "{{ realm.name }}::{{ net_cert }}"
     state: present
+  when: not (_tls_policy_exists | bool)
+
+- name: Report a TLS policy that uses another certificate
+  ansible.builtin.debug:
+    msg: >-
+      {{ realm.name }}::{{ net_tls_policy }} uses {{ _tls_policy_cert }}, not
+      {{ realm.name }}::{{ net_cert }}. It was left alone.
+  when:
+    - _tls_policy_exists | bool
+    - _tls_policy_cert != realm.name ~ '::' ~ net_cert
 
 - name: Bind the interface to TLS policy {{ net_tls_policy }}
   everpure.flashblade.purefb_tls_policy:
