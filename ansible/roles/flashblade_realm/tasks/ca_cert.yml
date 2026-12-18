@@ -1,0 +1,108 @@
+---
+# Makes a self-signed certificate marked as a CA (CA:TRUE) for one VIP with
+# openssl, and imports it on the FlashBlade as ca_cert_name. A certificate the
+# FlashBlade generates itself is not a CA, and HAProxy in object-storage-proxy
+# will not take a non-CA certificate as backend.cacert. tlshd takes either.
+#
+# Inputs: ca_cert_name (<realm>::<cert>), ca_cert_ip (the VIP) and
+# ca_cert_dns_names (extra names, may be empty). Sets _ca_cert_pem.
+#
+# The certificate is RSA-3072/SHA-256, valid for fb_cert_days. Name
+# constraints limit it to the VIP and the extra names, so trusting it as a CA
+# trusts nothing else. The key never leaves the temporary directory, which is
+# removed at the end.
+
+- name: Check the openssl version
+  ansible.builtin.command:
+    argv: [openssl, version]
+  register: openssl_version
+  changed_when: false
+  failed_when: openssl_version.stdout is not match('OpenSSL 3\.')
+
+- name: Build the certificate's names and name constraints
+  ansible.builtin.set_fact:
+    _ca_cert_san: "{{ (['IP:' ~ ca_cert_ip] + (ca_cert_dns_names | map('regex_replace', '^', 'DNS:'))) | join(',') }}"
+    _ca_cert_constraints: "{{ (['permitted;IP:' ~ ca_cert_ip ~ '/255.255.255.255'] + (ca_cert_dns_names | map('regex_replace', '^', 'permitted;DNS:'))) | join(',') }}"
+
+- name: Make and import the certificate {{ ca_cert_name }}
+  block:
+    - name: Make a private directory for the key
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: "-cert"
+      register: ca_cert_dir
+
+    - name: Generate the key and self-signed CA certificate
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -newkey
+          - rsa:3072
+          - -sha256
+          - -days
+          - "{{ fb_cert_days }}"
+          - -noenc
+          - -keyout
+          - "{{ ca_cert_dir.path }}/tls.key"
+          - -out
+          - "{{ ca_cert_dir.path }}/tls.crt"
+          - -subj
+          - "/CN={{ ca_cert_ip }}"
+          - -addext
+          - basicConstraints=critical,CA:TRUE,pathlen:0
+          - -addext
+          - keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign
+          - -addext
+          - extendedKeyUsage=serverAuth
+          - -addext
+          - subjectAltName={{ _ca_cert_san }}
+          - -addext
+          - nameConstraints=critical,{{ _ca_cert_constraints }}
+      changed_when: true
+
+    - name: Check the new certificate verifies for the VIP
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - verify
+          - -CAfile
+          - "{{ ca_cert_dir.path }}/tls.crt"
+          - -verify_ip
+          - "{{ ca_cert_ip }}"
+          - "{{ ca_cert_dir.path }}/tls.crt"
+      changed_when: false
+
+    - name: Read the new certificate
+      ansible.builtin.slurp:
+        src: "{{ ca_cert_dir.path }}/tls.crt"
+      register: ca_cert_crt
+
+    - name: Read the new key
+      ansible.builtin.slurp:
+        src: "{{ ca_cert_dir.path }}/tls.key"
+      register: ca_cert_key
+      no_log: true
+
+    # Over an existing certificate this is a PATCH, so a TLS policy that
+    # points at it by name keeps working.
+    - name: Import the certificate on the FlashBlade
+      everpure.flashblade.purefb_certs:
+        name: "{{ ca_cert_name }}"
+        certificate_type: array
+        certificate: "{{ ca_cert_crt.content | b64decode }}"
+        key: "{{ ca_cert_key.content | b64decode }}"
+        state: import
+      no_log: true
+
+    - name: Note the new certificate
+      ansible.builtin.set_fact:
+        _ca_cert_pem: "{{ ca_cert_crt.content | b64decode | trim }}"
+
+  always:
+    - name: Remove the key's directory
+      ansible.builtin.file:
+        path: "{{ ca_cert_dir.path }}"
+        state: absent
+      when: ca_cert_dir.path is defined

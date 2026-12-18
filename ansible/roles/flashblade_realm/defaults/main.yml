@@ -12,6 +12,8 @@ fb_admin_user: "realm-admin"
 fb_cert_name: "realm-cert"
 # Set true to rotate realm certificates even when they already match.
 fb_force_cert_regenerate: false
+# Validity of the CA certificates the role makes for each VIP (5 years).
+fb_cert_days: 1826
 fb_tls_policy_name: "tls-policy"
 # Used only by realms with an s3_network block.
 fb_s3_server_name: "s3-server"

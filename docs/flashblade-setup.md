@@ -62,7 +62,9 @@ To have FlashBlade serve an SSL certificate on an interface that is part of a re
 
 3. After you create the policy, click on it. On the right, you will see the Members section. Add the interface of your server here. This associates the certificate with the interface.
 
-The `flashblade_realm` Ansible role does all three steps. It always includes the realm's `interface_address` in the certificate's Subject Alternative Names, since clients reach the realm by that IP. If the realm is also reached by other names, list them in `cert_subject_alternative_names` on the realm:
+The `flashblade_realm` Ansible role does all three steps. Instead of having the FlashBlade generate the certificate, it makes a self-signed certificate with openssl that is marked as a CA, and imports it. HAProxy in object-storage-proxy only accepts a CA certificate as `backend.cacert`, which the FlashBlade's own certificates are not. This needs OpenSSL 3 as `openssl` on `PATH`, not macOS's LibreSSL (`brew install openssl@3`). The certificate is valid for 5 years (`fb_cert_days`), and its name constraints limit it to the names in it.
+
+The certificate always names the realm's `interface_address`, since clients reach the realm by that IP. If the realm is also reached by DNS names, list them in `cert_subject_alternative_names` on the realm:
 
 ```yaml
 realms:
@@ -72,13 +74,19 @@ realms:
       - jetty-nfs.massopen.cloud
 ```
 
-The role generates a certificate only when the realm does not already have one, so re-running the playbook over existing realms leaves their certificates alone. This means editing a realm's `interface_address` or `cert_subject_alternative_names` does *not* update a certificate that already exists — run with `fb_force_cert_regenerate=true` to rotate it:
+When it makes a certificate, the role also writes it (not the key) to AWS Secrets Manager: `cluster/<realm>/nfs-tls-ca`, which the nfs-tls chart reads for `tlshd`, and `cluster/<realm>/s3-tls-ca` for the VIP that serves S3. object-storage-proxy does not read `s3-tls-ca`; its `backend.cacert` is set by hand from it.
+
+The role generates a certificate only when the realm does not already have one, so re-running the playbook over existing realms leaves their certificates alone. This means editing a realm's `interface_address` or `cert_subject_alternative_names` does *not* update a certificate that already exists. It also leaves an existing TLS policy pointing at whatever certificate it uses, even one put there by hand.
+
+Rotating a certificate makes a new key, so new TLS handshakes from the cluster fail until it trusts the new certificate. To rotate, name the realms with `only_realms` and force a new certificate. The playbook refuses to force a rotation without `only_realms`, so all realms can't be rotated by accident:
 
 ```console
-$ ansible-playbook -i inventory.yaml flashblade-realm.yaml -e fb_force_cert_regenerate=true
+$ ansible-playbook -i inventory.yaml flashblade-realm.yaml -e only_realms=jetty -e fb_force_cert_regenerate=true
 ```
 
-Regeneration creates a new private key, so any client that trusts the old certificate — the `tlshd` deployment described in `portworx-setup.md`, for instance — needs the new one imported.
+`only_realms` takes a comma-separated list, and also works without the force flags to run the playbook over just those realms.
+
+Realms made before the role made CA certificates still serve a FlashBlade-generated one; rotate them the same way to give them a CA certificate. A TLS policy that was pointed at another certificate by hand keeps serving that one after a rotation. Point it back at `<realm>::realm-cert` (or `<realm>::s3-cert`) by hand.
 
 ## Dedicated S3 network (optional)
 
@@ -103,7 +111,7 @@ realms:
 
 All four fields are required. `ansible/tests/test_realms.py` checks that the S3 subnet, VLAN and interface address don't clash with the realm's NFS network or any other realm's.
 
-The role creates the `<realm>-s3-subnet` subnet, the S3 server (using the realm DNS), the `<realm>::s3-interface` VIP, and a separate certificate and TLS policy (`<realm>::s3-cert` and `<realm>::s3-tls-policy`). The NFS certificate is not touched. To rotate the S3 certificate, run with `-e fb_force_s3_cert_regenerate=true`.
+The role creates the `<realm>-s3-subnet` subnet, the S3 server (using the realm DNS), the `<realm>::s3-interface` VIP, and a separate certificate and TLS policy (`<realm>::s3-cert` and `<realm>::s3-tls-policy`). The NFS certificate is not touched. To rotate the S3 certificate, run with `-e only_realms=<realm> -e fb_force_s3_cert_regenerate=true`.
 
 On the cluster, the object-storage-proxy attaches to the S3 VLAN instead of the NFS VLAN, and uses the S3 interface address as its backend. The nodes need the S3 VLAN on a bridge, but no address on it.
 
@@ -130,7 +138,7 @@ Until step 4, S3 is still reachable from the NFS network.
 $ ansible-playbook -i inventory.yaml flashblade-realm-remove.yaml -e remove_realms=jetty
 ```
 
-A realm cannot be destroyed while anything is left in it, so the playbook removes everything `flashblade_realm` created: the service account and its management policy, the S3 users, keys, exports and account, the realm's TLS policies, certificates and NFS export policies, its servers, interfaces and DNS, then the realm itself, its subnets (`<realm>-subnet`, and `<realm>-s3-subnet` if it has a dedicated S3 network), and the `cluster/<realm>/portworx` and `cluster/<realm>/pure-cosi` secrets in AWS Secrets Manager. Before it removes anything it asks you to type the realm name.
+A realm cannot be destroyed while anything is left in it, so the playbook removes everything `flashblade_realm` created: the service account and its management policy, the S3 users, keys, exports and account, the realm's TLS policies, certificates and NFS export policies, its servers, interfaces and DNS, then the realm itself, its subnets (`<realm>-subnet`, and `<realm>-s3-subnet` if it has a dedicated S3 network), and the realm's `cluster/<realm>/portworx`, `pure-cosi`, `nfs-tls-ca` and `s3-tls-ca` secrets in AWS Secrets Manager. Before it removes anything it asks you to type the realm name.
 
 It refuses to run on a realm that is still in `realms.yaml`, and it stops if the realm still holds file systems, snapshots or buckets, including destroyed ones waiting to be eradicated. Most realms hold at least the dummy file system from the export policy workaround above. To destroy and **eradicate** that data as well, add `-e delete_data=true`.
 
