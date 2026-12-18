@@ -78,13 +78,15 @@ When it makes a certificate, the role also writes it (not the key) to AWS Secret
 
 The role generates a certificate only when the realm does not already have one, so re-running the playbook over existing realms leaves their certificates alone. This means editing a realm's `interface_address` or `cert_subject_alternative_names` does *not* update a certificate that already exists. It also leaves an existing TLS policy pointing at whatever certificate it uses, even one put there by hand.
 
-Rotating a certificate makes a new key, so new TLS handshakes from the cluster fail until it trusts the new certificate. `fb_force_cert_regenerate=true` rotates every realm in `realms.yaml` at once, so rotate one realm at a time with `flashblade-realm-ca-cert.yaml`, which asks for the realm name first:
+Rotating a certificate makes a new key, so new TLS handshakes from the cluster fail until it trusts the new certificate. To rotate, name the realms with `only_realms` and force a new certificate. The playbook refuses to force a rotation without `only_realms`, so all realms can't be rotated by accident:
 
 ```console
-$ ansible-playbook -i inventory.yaml flashblade-realm-ca-cert.yaml -e realm=jetty -e fb_force_cert_regenerate=true
+$ ansible-playbook -i inventory.yaml flashblade-realm.yaml -e only_realms=jetty -e fb_force_cert_regenerate=true
 ```
 
-Realms made before the role made CA certificates still serve a FlashBlade-generated one. Running `flashblade-realm-ca-cert.yaml` for such a realm, without the force flag, replaces it with a CA certificate and writes the AWS secrets. For a realm whose certificate is already a CA, it only writes the secrets again.
+`only_realms` takes a comma-separated list, and also works without the force flags to run the playbook over just those realms.
+
+Realms made before the role made CA certificates still serve a FlashBlade-generated one; rotate them the same way to give them a CA certificate. A TLS policy that was pointed at another certificate by hand keeps serving that one after a rotation. Point it back at `<realm>::realm-cert` (or `<realm>::s3-cert`) by hand.
 
 ## Dedicated S3 network (optional)
 
@@ -109,7 +111,7 @@ realms:
 
 All four fields are required. `ansible/tests/test_realms.py` checks that the S3 subnet, VLAN and interface address don't clash with the realm's NFS network or any other realm's.
 
-The role creates the `<realm>-s3-subnet` subnet, the S3 server (using the realm DNS), the `<realm>::s3-interface` VIP, and a separate certificate and TLS policy (`<realm>::s3-cert` and `<realm>::s3-tls-policy`). The NFS certificate is not touched. To rotate the S3 certificate, run `flashblade-realm-ca-cert.yaml` with `-e vip=s3 -e fb_force_s3_cert_regenerate=true`.
+The role creates the `<realm>-s3-subnet` subnet, the S3 server (using the realm DNS), the `<realm>::s3-interface` VIP, and a separate certificate and TLS policy (`<realm>::s3-cert` and `<realm>::s3-tls-policy`). The NFS certificate is not touched. To rotate the S3 certificate, run with `-e only_realms=<realm> -e fb_force_s3_cert_regenerate=true`.
 
 On the cluster, the object-storage-proxy attaches to the S3 VLAN instead of the NFS VLAN, and uses the S3 interface address as its backend. The nodes need the S3 VLAN on a bridge, but no address on it.
 

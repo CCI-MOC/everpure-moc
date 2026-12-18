@@ -115,8 +115,7 @@
 # The certificate is the trust anchor for the cluster: the nfs-tls chart reads
 # nfs-tls-ca for tlshd, and s3-tls-ca holds what object-storage-proxy needs as
 # backend.cacert (set by hand). Only written when a certificate was just made,
-# like the API token secrets; flashblade-realm-ca-cert.yaml writes them again
-# from the FlashBlade if this step failed.
+# like the API token secrets.
 - name: Store the certificate in AWS Secrets Manager
   community.aws.secretsmanager_secret:
     name: "cluster/{{ realm.name }}/{{ item }}"
