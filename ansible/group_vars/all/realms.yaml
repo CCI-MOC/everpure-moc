@@ -1,15 +1,14 @@
 ---
 realms:
-  - name: danni-test-1
-    interface_address: 172.16.17.11
-    s3_endpoint: storage.massopen.cloud
-    # Subnet is created as "<realm-name>-subnet"
-    subnet_prefix: 172.16.17.0/24
-    subnet_vlan: 2500
-    subnet_gateway: 172.16.17.1
+  - name: oac-infra # it's oac-dev-infra actually. We can change the name if its rebuilt
+    interface_address: 10.9.0.10
+    s3_endpoint: s3.infra.oac.int.massopen.cloud
+    subnet_prefix: 10.9.0.0/24
+    subnet_vlan: 2310
+    subnet_gateway: 10.9.0.1
     dns_domain: massopen.cloud
     dns_nameservers:
-      - 172.16.17.1
+      - 10.9.0.1
   - name: oac-prod-infra
     interface_address: 10.9.1.10
     s3_endpoint: s3.infra.oac.ocp.massopen.cloud
@@ -55,24 +54,6 @@ realms:
     dns_domain: massopen.cloud
     dns_nameservers:
       - 10.9.12.1
-  - name: dizzy-infra
-    interface_address: 10.9.13.10
-    s3_endpoint: s3.dizzy-infra.dizzy.int.massopen.cloud
-    subnet_prefix: 10.9.13.0/24
-    subnet_vlan: 2319
-    subnet_gateway: 10.9.13.1
-    dns_domain: massopen.cloud
-    dns_nameservers:
-      - 10.9.13.1
-  - name: dizzy-workload
-    interface_address: 10.9.14.10
-    s3_endpoint: s3.dizzy-workload.dizzy.int.massopen.cloud
-    subnet_prefix: 10.9.14.0/24
-    subnet_vlan: 2320
-    subnet_gateway: 10.9.14.1
-    dns_domain: massopen.cloud
-    dns_nameservers:
-      - 10.9.14.1
   - name: bu-ist-demo-infra
     interface_address: 10.9.15.10
     s3_endpoint: s3.bu-ist-demo.int.massopen.cloud
