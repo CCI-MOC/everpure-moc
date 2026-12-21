@@ -1,15 +1,39 @@
 ---
+# Provisions every realm in group_vars/all/realms.yaml. To run over some of
+# them only, name them: -e only_realms=se-core,se-prod-hub
+#
+# Forcing a certificate rotation needs only_realms: a rotated certificate
+# breaks new TLS handshakes from its cluster until the cluster trusts the new
+# one, so rotating every realm at once would break them all.
 - name: Provision FlashBlade Realm
   hosts: localhost
   gather_facts: false
   environment:
     PUREFB_URL: "{{ fb_url }}"
+  vars:
+    _only_realms: "{{ (only_realms | default('')).split(',') | map('trim') | select | list }}"
+    _selected_realms: "{{ realms | selectattr('name', 'in', _only_realms) | list if _only_realms else realms }}"
 
   tasks:
+    - name: Check only_realms names realms in realms.yaml
+      ansible.builtin.assert:
+        that:
+          - _only_realms | difference(realms | map(attribute='name')) | length == 0
+        fail_msg: "Not in realms.yaml: {{ _only_realms | difference(realms | map(attribute='name')) | join(', ') }}"
+
+    - name: Check a forced certificate rotation is limited to named realms
+      ansible.builtin.assert:
+        that:
+          - _only_realms | length > 0
+        fail_msg: >-
+          fb_force_cert_regenerate and fb_force_s3_cert_regenerate rotate the
+          certificate of every realm they run over. Name the realms to rotate
+          with -e only_realms=<realm>[,<realm>...].
+      when: (fb_force_cert_regenerate | default(false) | bool) or (fb_force_s3_cert_regenerate | default(false) | bool)
+
     - name: Configure flashblade realms
       ansible.builtin.include_role:
         name: flashblade_realm
-      loop: "{{ realms }}"
+      loop: "{{ _selected_realms }}"
       loop_control:
         loop_var: realm
-

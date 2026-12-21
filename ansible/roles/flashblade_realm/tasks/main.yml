@@ -96,6 +96,8 @@
     net_cert: "{{ fb_cert_name }}"
     net_tls_policy: "{{ fb_tls_policy_name }}"
     net_force_cert_regenerate: "{{ fb_force_cert_regenerate }}"
+    # Without an s3_network this VIP serves S3 too.
+    net_ca_secrets: "{{ ['nfs-tls-ca'] + ([] if realm.s3_network is defined else ['s3-tls-ca']) }}"
 
 - name: Create realm-scoped DNS with VIP as source
   everpure.flashblade.purefb_dns:
@@ -224,6 +226,7 @@
         net_cert: "{{ fb_s3_cert_name }}"
         net_tls_policy: "{{ fb_s3_tls_policy_name }}"
         net_force_cert_regenerate: "{{ fb_force_s3_cert_regenerate }}"
+        net_ca_secrets: [s3-tls-ca]
 
 - name: Create Object Store account scoped to the realm
   everpure.flashblade.purefb_s3acc:
